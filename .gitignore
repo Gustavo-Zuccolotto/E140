@@ -1,0 +1,15 @@
+
+data/
+model_artifacts/
+*.xlsx
+*.csv
+*.parquet
+*.bin
+*.pt
+
+__pycache__/
+*.pyc
+.env
+venv/
+.DS_Store
+.vscode/
