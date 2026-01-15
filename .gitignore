@@ -13,3 +13,10 @@ __pycache__/
 venv/
 .DS_Store
 .vscode/
+
+venv/
+.env
+.idea/
+*.log   
+*.sqlite3
+*.db                    
