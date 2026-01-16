@@ -1,1 +1,1 @@
-# Nidec Intelligent Classifier
+# Smart Item Categorization
