@@ -3,7 +3,3 @@ uvicorn
 python-multipart
 pandas
 openpyxl
-torch --index-url https://download.pytorch.org/whl/cpu
-transformers
-scikit-learn
-tqdm
