@@ -22,7 +22,7 @@ def clean_dataset(df):
     print("Cleaning dataset before extraction...")
     
     if 'GROUP' not in df.columns:
-        print("⚠️ Warning: 'GROUP' column not found. Skipping cleaning.")
+        print(" Warning: 'GROUP' column not found. Skipping cleaning.")
         return df
 
     initial_rows = len(df)
