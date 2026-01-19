@@ -1,7 +1,6 @@
 import pandas as pd
 import os
-# --- CORREÇÃO AQUI ---
-from src import config  # Era 'import config', mas precisa vir de 'src'
+from src import config 
 
 def load_data():
     """
