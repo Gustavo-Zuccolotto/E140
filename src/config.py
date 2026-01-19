@@ -8,7 +8,7 @@ DATA_RAW = os.path.join(BASE_DIR, "data", "raw")
 DATA_PROCESSED = os.path.join(BASE_DIR, "data", "processed")
 
 USE_MOCK_DATA = True
-DATA_FILENAME = "Procurement Footprint Extraction.xlsx" 
+DATA_FILENAME = "clenade2.xlsx" 
 
 # Model Artifacts Directory (Where trained weights and JSONs live)
 MODEL_DIR = os.path.join(BASE_DIR, "model_artifacts")
