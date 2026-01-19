@@ -3,6 +3,6 @@ uvicorn
 python-multipart
 pandas
 openpyxl
-os
-json
-re
+pydantic
+# torch (Commented out for now to speed up build)
+# transformers (Commented out for now)
