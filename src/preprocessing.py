@@ -48,16 +48,15 @@ def create_input_features(df):
   
         desc = str(row.get('COMPONENT DESCRIPTION', '')) 
         
-        # 4. Limpa e concatena tudo
-        # O clean_text vai garantir que 'JVL' e 'jvl' sejam iguais
+        # 4. Cleans and concatenates everything.
         site_clean = clean_text(site)
         vendor_clean = clean_text(vendor)
         desc_clean = clean_text(desc)
         
-        # Resultado final: "jvl wurth parafuso sextavado 10mm"
+
         return f"{site_clean} {vendor_clean} {desc_clean}"
 
-    # Retorna a lista de textos prontos
+    # Returns the list of ready-made texts
     return df.apply(_combine, axis=1).tolist()
 
 def encode_labels(df, target_column='CATEGORY'):
