@@ -3,3 +3,6 @@ uvicorn
 python-multipart
 pandas
 openpyxl
+os
+json
+re
