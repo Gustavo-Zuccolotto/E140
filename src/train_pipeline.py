@@ -7,8 +7,8 @@ def save_artifact(data, filename):
     """
     Helper function to save dictionaries as JSON artifacts.
     """
-    output_path = os.path.join(config.MODEL_DIR, filename)
-    os.makedirs(config.MODEL_DIR, exist_ok=True)
+    output_path = os.path.join(config.BASE_DIR, filename)
+    os.makedirs(config.BASE_DIR, exist_ok=True)
     
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=4)
@@ -46,11 +46,11 @@ def extract_knowledge_maps(df):
     print("Extracting Strict Knowledge Maps (One-to-One Rules)...")
 
     # STRICT VENDOR MAP 
-    df_vendor = df.dropna(subset=['VENDOR CODE', 'CATEGORY']).copy()
-    df_vendor['VENDOR CODE'] = df_vendor['VENDOR CODE'].astype(str).str.strip().str.upper()
+    df_vendor = df.dropna(subset=['VENDOR', 'CATEGORY']).copy()
+    df_vendor['VENDOR'] = df_vendor['VENDOR'].astype(str).str.strip().str.upper()
     df_vendor['CATEGORY'] = df_vendor['CATEGORY'].astype(str).str.strip().str.upper()
     
-    vendor_groups = df_vendor.groupby('VENDOR CODE')['CATEGORY'].unique()
+    vendor_groups = df_vendor.groupby('VENDOR')['CATEGORY'].unique()
     
     strict_vendor_dict = {
         vendor: categories[0] 
@@ -58,12 +58,12 @@ def extract_knowledge_maps(df):
         if len(categories) == 1
     }
     
-    save_artifact(strict_vendor_dict, "strict_vendor_map.json")
+    save_artifact(strict_vendor_dict, "model_artifacts/strict_vendor_map.json")
     print(f"   -> Found {len(strict_vendor_dict)} vendors with a unique category.")
 
 
     # STRICT UOM MAP 
-    uom_col = 'UNIT OF MEASURE' 
+    uom_col = 'UOM' 
     
     if uom_col in df.columns:
         df_uom = df.dropna(subset=['CATEGORY', uom_col]).copy()
@@ -78,7 +78,7 @@ def extract_knowledge_maps(df):
             if len(categories) == 1
         }
 
-        save_artifact(strict_uom_dict, "strict_uom_map.json")
+        save_artifact(strict_uom_dict, "model_artifacts/strict_uom_map.json")
         print(f"   -> Found {len(strict_uom_dict)} UOMs that imply a unique category.")
         
     else:
@@ -91,10 +91,10 @@ def run_training():
     print("Starting training pipeline...")
     
     # Load Data
-    df = data_loader.load_data()
+    df_input, df_train = data_loader.load_data()
     
     # Clean Data (Remove OTHER/NOT)
-    df_clean = clean_dataset(df)
+    df_clean = clean_dataset(df_train)
     
     # Generate validation artifacts
     extract_knowledge_maps(df_clean)

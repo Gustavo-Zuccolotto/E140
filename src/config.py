@@ -1,21 +1,21 @@
 import os
+from dotenv import load_dotenv
 
-# Dynamically retrieve the project root directory
+load_dotenv()
+
+# --- Paths ---
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-# Data Directories (Buffer)
 DATA_RAW = os.path.join(BASE_DIR, "data", "raw")
 DATA_PROCESSED = os.path.join(BASE_DIR, "data", "processed")
+MODELS_DIR = os.path.join(BASE_DIR, "models")
 
-USE_MOCK_DATA = True
-DATA_FILENAME = "clenade2.xlsx" 
+# --- General Configuration ---
+# Set to 'True' to use Excel files, 'False' to connect to BigQuery
+USE_MOCK_DATA = os.getenv("USE_MOCK_DATA", "True").lower() == "true"
 
-# Model Artifacts Directory (Where trained weights and JSONs live)
-MODEL_DIR = os.path.join(BASE_DIR, "model_artifacts")
+# --- BigQuery Configuration ---
+GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "nidec-ga")
 
-# Ensure directories exist
-os.makedirs(DATA_RAW, exist_ok=True)
-os.makedirs(DATA_PROCESSED, exist_ok=True)
 
 
 

@@ -42,11 +42,11 @@ def create_input_features(df):
     
     def _combine(row):
     
-        site = str(row.get('SITE', ''))
-   
-        vendor = str(row.get('VENDOR LOCAL NAME', ''))
-  
-        desc = str(row.get('COMPONENT DESCRIPTION', '')) 
+        site = str(row.get('SITE_NAME', ''))
+
+        vendor = str(row.get('VENDOR_LOCAL_NAME', ''))
+
+        desc = str(row.get('MATERIAL DESCRIPTION', '')) 
         
         # 4. Cleans and concatenates everything.
         site_clean = clean_text(site)
