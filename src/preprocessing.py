@@ -1,75 +1,56 @@
 import re
 import pandas as pd
-from sklearn.preprocessing import LabelEncoder
-import joblib
-import os
+from deep_translator import GoogleTranslator
 from src import config
 
+# Global cache to optimize batch processing and reduce API calls
+translation_cache = {}
+
+def contains_asian_chars(text):
+    """Detects Chinese/Japanese/Korean Unicode characters."""
+    return bool(re.search(r'[\u4e00-\u9fff]', text))
+
+def translate_text(text):
+    """Translates text to English if Asian characters are found."""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+        
+    if text in translation_cache:
+        return translation_cache[text]
+
+    if contains_asian_chars(text):
+        try:
+            # Attempt translation to English
+            translated = GoogleTranslator(source='auto', target='en').translate(text)
+            translation_cache[text] = translated
+            return translated
+        except Exception:
+            # Fallback to original text if offline or API error
+            return text
+            
+    return text
+
 def clean_text(text):
-    """
-    Sanitizes raw text for the AI model.
-    1. Converts to lowercase.
-    2. Replaces engineering symbols (φ, ø, ±) with text equivalents.
-    3. Removes non-alphanumeric noise but keeps numbers and basic punctuation.
-    """
     if not isinstance(text, str):
         return ""
     
+    # 1. Auto-translate if needed (Fix for CJK inputs)
+    text = translate_text(text)
+    
     text = text.lower()
     
-    # Specific Engineering/Procurement replacements
+    # Standardize engineering symbols
     text = text.replace('φ', ' diameter ')
     text = text.replace('ø', ' diameter ')
     text = text.replace('±', ' plus minus ')
-    text = text.replace('"', ' inch ')
     
-    # Keep only letters, numbers, spaces, dots and hyphens
-    # Removes weird characters like ™, ®, @, #, etc.
-    text = re.sub(r'[^a-z0-9\s\.\-]', ' ', text)
-    
-    # Remove extra whitespace (e.g., "  " -> " ")
+    # 2. Final sanitization (keep alphanumeric, dots, hyphens)
+    text = re.sub(r'[^\w\s\.\-]', ' ', text)
     return re.sub(r'\s+', ' ', text).strip()
 
 def create_input_features(df):
-    """
-    Feature Engineering:
-    Combines SITE + VENDOR + DESCRIPTION into a single context string.
-    
-    Structure: "[SITE] [VENDOR] [DESCRIPTION]"
-    Example: "manaus wurth parafuso sextavado"
-    """
-    print("   -> Creating input features (Site + Vendor + Description)...")
-    
     def _combine(row):
-    
-        site = str(row.get('SITE_NAME', ''))
+        desc = str(row.get('MATERIAL_DESCRIPTION', '')) 
+        return clean_text(desc)
 
-        vendor = str(row.get('VENDOR_LOCAL_NAME', ''))
-
-        desc = str(row.get('MATERIAL DESCRIPTION', '')) 
-        
-        # 4. Cleans and concatenates everything.
-        site_clean = clean_text(site)
-        vendor_clean = clean_text(vendor)
-        desc_clean = clean_text(desc)
-        
-
-        return f"{site_clean} {vendor_clean} {desc_clean}"
-
-    # Returns the list of ready-made texts
     return df.apply(_combine, axis=1).tolist()
-
-def encode_labels(df, target_column='CATEGORY'):
-    """
-    Utility helper for single column encoding (if needed).
-    Note: The multi-target encoding is currently happening in train_pipeline.py
-    """
-    print(f"   -> Encoding target labels: {target_column}...")
-    
-    encoder = LabelEncoder()
-    encoded_labels = encoder.fit_transform(df[target_column].astype(str))
-    
-    artifact_path = os.path.join(config.MODEL_DIR, "label_encoder.joblib")
-    joblib.dump(encoder, artifact_path)
-    
-    return encoded_labels, encoder

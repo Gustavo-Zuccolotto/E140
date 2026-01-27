@@ -8,7 +8,6 @@ try:
 except ImportError:
     bigquery = None
 
-# Final structure required for the pipeline
 FINAL_COLUMNS = [
     "ERP", "MATERIAL", "MATERIAL_DESCRIPTION", 
     "UOM", "VENDOR_NAME", "VENDOR_LOCAL_NAME", "VENDOR", "SITE_NAME", "SPEND_PO_TC", "DRI_CODE", "PBI_KEY",
@@ -16,18 +15,43 @@ FINAL_COLUMNS = [
     "CATEGORY_HISTORY", "FAMILY_HISTORY", "GROUP_HISTORY", "DESC_HISTORY"
 ]
 
-def find_header_row(file_path):
-    """Detects header index by looking for 'MATERIAL' column."""
+def smart_read_mock(file_path):
+    """
+    Reads Mock Data (Excel/CSV) handling Metadata headers automatically.
+    """
+    if not os.path.exists(file_path):
+        print(f"[ERROR] File not found: {file_path}")
+        return pd.DataFrame()
+
+    ext = os.path.splitext(file_path)[1].lower()
+    df = pd.DataFrame()
+
     try:
-        df_preview = pd.read_excel(file_path, header=None, nrows=15, dtype=str)
-        for idx, row in df_preview.iterrows():
-            if row.astype(str).str.upper().str.contains("MATERIAL").any():
-                return idx
-        return 0
-    except Exception: return 0
+        if ext == '.csv':
+            # Check for metadata in first line
+            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                first_line = f.readline()
+            
+            skip = 1 if ("Table name" in first_line or "Last updated" in first_line) else 0
+            df = pd.read_csv(file_path, skiprows=skip, dtype=str)
+            
+        elif ext in ['.xlsx', '.xls']:
+            # Find header row dynamically
+            header_idx = 0
+            df_preview = pd.read_excel(file_path, header=None, nrows=15, dtype=str)
+            for idx, row in df_preview.iterrows():
+                if row.astype(str).str.upper().str.contains("MATERIAL").any():
+                    header_idx = idx
+                    break
+            df = pd.read_excel(file_path, header=header_idx, dtype=str)
+
+    except Exception as e:
+        print(f"[ERROR] Failed to read {file_path}: {e}")
+        return pd.DataFrame()
+
+    return df
 
 def normalize_id(val):
-    """Standardizes Material ID (removes decimals/leading zeros)."""
     if pd.isna(val): return "UNKNOWN"
     s = str(val).replace('.0', '').strip().upper()
     return str(int(s)) if s.isdigit() else s
@@ -37,52 +61,57 @@ def load_data():
 
     if config.USE_MOCK_DATA:
         print("[INFO] Loading Mock Data...")
+        # Paths aligned with your structure
         path_md = f"{config.DATA_RAW}/mock_materials.xlsx"
-        path_pfx = f"{config.DATA_RAW}/mock_metadata.xlsx"
+        path_pfx = f"{config.DATA_RAW}/mock_metadata.csv"
 
-        if not os.path.exists(path_md):
-            print(f"[ERROR] File not found: {path_md}"); sys.exit(1)
+        df_md = smart_read_mock(path_md)
+        df_pfx = smart_read_mock(path_pfx)
 
-        # Load raw data
-        df_md = pd.read_excel(path_md, header=find_header_row(path_md), dtype=str)
-        df_pfx = pd.read_excel(path_pfx, dtype=str)
-
-        # Standardize columns
+        # Standardization
         for df in [df_md, df_pfx]:
+            if df.empty: continue
             df.columns = df.columns.str.strip().str.upper().str.replace(" ", "_")
             if "ERP" in df.columns: df["ERP"] = df["ERP"].astype(str).str.strip().str.upper()
             if "MATERIAL" in df.columns: df["MATERIAL"] = df["MATERIAL"].apply(normalize_id)
 
-        # --- LOGIC STEP 1: Filter Input (Ignore SAP inputs) ---
-        if "ERP" in df_md.columns:
-            df_md = df_md[~df_md["ERP"].str.startswith("SAP")]
+        # --- IMPORTANT: Filter Logic from your original code ---
+        # "MD.ERP IS NULL OR NOT STARTS_WITH(MD.ERP, 'SAP')"
+        #if "ERP" in df_md.columns:
+             # Keep only NON-SAP rows for prediction (as per BQ Logic)
+             #df_md = df_md[~df_md["ERP"].astype(str).str.startswith("SAP")]
 
-        # --- LOGIC STEP 3 PREP: Full History Lookup (Includes SAP for reference) ---
-        # Loose Match: Used for Category/Family history
-        df_loose = df_pfx.drop_duplicates("MATERIAL")[["MATERIAL", "CATEGORY", "FAMILY", "GROUP", "MATERIAL_DESCRIPTION"]]
-        df_loose.rename(columns={
+        # Prepare History (Loose Match)
+        cols_needed = ["MATERIAL", "CATEGORY", "FAMILY", "GROUP", "MATERIAL_DESCRIPTION"]
+        available_cols = [c for c in cols_needed if c in df_pfx.columns]
+        
+        df_loose = df_pfx.drop_duplicates("MATERIAL")[available_cols].copy()
+        
+        # Rename for History Tracking
+        rename_map = {
             "CATEGORY": "CATEGORY_HISTORY", "FAMILY": "FAMILY_HISTORY", 
             "GROUP": "GROUP_HISTORY", "MATERIAL_DESCRIPTION": "DESC_HISTORY"
-        }, inplace=True)
+        }
+        df_loose.rename(columns=rename_map, inplace=True)
 
-        # --- LOGIC STEP 1 & 2: Strict Merge (Material + ERP) ---
-        # Strict Match: Used for Features (Vendor, UOM, Site)
-        df_strict = df_pfx.drop_duplicates(["MATERIAL", "ERP"])
+        # Prepare Strict Match (Metadata Enrichment)
+        subset_cols = ["MATERIAL", "ERP"] + [c for c in df_pfx.columns if c not in ["MATERIAL", "ERP"]]
+        df_strict = df_pfx[subset_cols].drop_duplicates(["MATERIAL", "ERP"])
         
         print("[INFO] Performing Strict Merge (Features)...")
         df_merged = pd.merge(df_md, df_strict, on=["MATERIAL", "ERP"], how="left", suffixes=("", "_STRICT"))
         
-        # Enrich features from Strict Match
+        # Coalesce Columns (Fill missing info from Strict Match)
         feature_cols = ["UOM", "VENDOR_NAME", "VENDOR", "SITE_NAME"]
         for col in feature_cols:
-            if col in df_merged.columns and f"{col}_STRICT" in df_merged.columns:
-                df_merged[col] = df_merged[col].combine_first(df_merged[f"{col}_STRICT"])
+            strict_col = f"{col}_STRICT"
+            if col in df_merged.columns and strict_col in df_merged.columns:
+                df_merged[col] = df_merged[col].combine_first(df_merged[strict_col])
 
-        # Attach History (Loose Match)
         df_merged = pd.merge(df_merged, df_loose, on="MATERIAL", how="left")
 
     else:
-        # --- BIGQUERY IMPLEMENTATION ---
+        # --- BIGQUERY LOGIC (UNCHANGED) ---
         print(f"[INFO] Connecting to BigQuery...")
         if not bigquery: sys.exit(1)
         client = bigquery.Client(project=config.GCP_PROJECT_ID)
@@ -90,28 +119,20 @@ def load_data():
         query = """
         WITH 
         PFX_STRICT AS (
-            -- Step 1/2: Strict Context (Same ERP) -> For Features
             SELECT * FROM `nidec-ga.bq_trusted.PBI_PFX`
             QUALIFY ROW_NUMBER() OVER(PARTITION BY MATERIAL, ERP ORDER BY PERIOD DESC) = 1
         ),
         PFX_LOOSE AS (
-            -- Step 3: Global Context (Includes SAP) -> For Classification History
             SELECT * FROM `nidec-ga.bq_trusted.PBI_PFX`
             QUALIFY ROW_NUMBER() OVER(PARTITION BY MATERIAL ORDER BY PERIOD DESC) = 1
         )
         SELECT 
             MD.ERP, MD.MATERIAL, MD.MATERIAL_DESCRIPTION,
-            
-            -- Targets (Init as MD values or NULL)
             MD.CATEGORY, MD.FAMILY, MD.`GROUP`,
-            
-            -- History Reference (From Global Context)
             LOOSE.CATEGORY AS CATEGORY_HISTORY,
             LOOSE.FAMILY AS FAMILY_HISTORY,
             LOOSE.`GROUP` AS GROUP_HISTORY,
             LOOSE.MATERIAL_DESCRIPTION AS DESC_HISTORY,
-
-            -- Features (From Strict Context)
             COALESCE(STRICT.`UOM`, MD.UOM) AS UOM,
             COALESCE(STRICT.VENDOR_NAME, MD.VENDOR_NAME) AS VENDOR_NAME,
             STRICT.`VENDOR`,
@@ -123,7 +144,6 @@ def load_data():
         LEFT JOIN PFX_LOOSE AS LOOSE ON MD.MATERIAL = LOOSE.MATERIAL
         WHERE 
             MD.CATEGORY IS NULL 
-            -- Step 1: Ignore SAP inputs
             AND (MD.ERP IS NULL OR NOT STARTS_WITH(MD.ERP, 'SAP'))
         """
         try:
@@ -132,41 +152,67 @@ def load_data():
         except Exception as e:
             print(f"[ERROR] BigQuery failed: {e}"); sys.exit(1)
 
-    # Ensure final schema
+    # Ensure all final columns exist
     for col in FINAL_COLUMNS:
         if col not in df_merged.columns: df_merged[col] = None
     df_final = df_merged[FINAL_COLUMNS]
 
-    # --- LOGIC STEP 3: Segregation (The Output Split) ---
     print("[INFO] Segregating Data (Solved vs. Model Input)...")
     
+    # Logic to separate what is ALREADY solved by history vs what needs AI
     desc_new = df_final['MATERIAL_DESCRIPTION'].astype(str).str.strip().str.upper()
     desc_old = df_final['DESC_HISTORY'].astype(str).str.strip().str.upper()
     
-    # Check: Material exists in History AND Description is identical
-    is_history_match = (df_final['CATEGORY_HISTORY'].notna()) & (desc_new == desc_old)
+    # Solved if: History exists AND Description is identical
+    match_exists = (df_final['CATEGORY_HISTORY'].notna()) & (desc_new == desc_old)
     
-    # 1. Solved Items (Go straight to Output)
-    df_history = df_final[is_history_match].copy()
+    # Extra check: History label must not be "OTHER" or "NOT CATEGORIZED"
+    invalid_prefixes = ('OTHER', 'NOT ', 'UNK', 'N/A')
+    group_hist = df_final['GROUP_HISTORY'].astype(str).str.strip().str.upper()
+    is_valid_label = ~group_hist.str.startswith(invalid_prefixes)
     
-    # 2. Model Inputs (Need Prediction)
-    df_model = df_final[~is_history_match].copy()
+    is_solved = match_exists & is_valid_label
     
-    # IMPORTANT: Clear targets for the model to ensure pure prediction/imputation
+    df_history = df_final[is_solved].copy()
+    df_model = df_final[~is_solved].copy()
+    
+    # Reset columns for model input
     for col in ["CATEGORY", "FAMILY", "GROUP"]:
         df_model[col] = None
     
-    # Save files
     os.makedirs(config.DATA_PROCESSED, exist_ok=True)
-    path_history = os.path.join(config.DATA_PROCESSED, "history_matched.xlsx")
-    path_model = os.path.join(config.DATA_PROCESSED, "model_input.xlsx")
-    
-    df_history.to_excel(path_history, index=False)
-    df_model.to_excel(path_model, index=False)
+    df_history.to_excel(os.path.join(config.DATA_PROCESSED, "history_matched.xlsx"), index=False)
+    df_model.to_excel(os.path.join(config.DATA_PROCESSED, "model_input.xlsx"), index=False)
     
     print(f"\n[LOAD REPORT]")
     print(f" -> Total Loaded:     {len(df_final)}")
-    print(f" -> History Matched:  {len(df_history)} (Exact description match)")
-    print(f" -> Model Input:      {len(df_model)} (New items or description mismatch)")
+    print(f" -> History Matched:  {len(df_history)}")
+    print(f" -> Model Input:      {len(df_model)}")
     
     return df_model, df_history
+
+def save_predictions(df_results):
+    """
+    Saves the inference results to BigQuery (Production) or Excel (Mock).
+    """
+    if df_results.empty: return
+
+    if config.USE_MOCK_DATA:
+        output_path = os.path.join(config.DATA_PROCESSED, "ai_output_predictions.xlsx")
+        df_results.to_excel(output_path, index=False)
+        print(f"[MOCK] Results saved to: {output_path}")
+    else:
+        if not bigquery: return
+        client = bigquery.Client(project=config.GCP_PROJECT_ID)
+        
+        bq_table = f"{config.GCP_PROJECT_ID}.bq_trusted.PBI_PFX_AI_PREDICTIONS"
+        job_config = bigquery.LoadJobConfig(
+            write_disposition="WRITE_APPEND", 
+            schema_update_options=["ALLOW_FIELD_ADDITION"]
+        )
+        try:
+            job = client.load_table_from_dataframe(df_results, bq_table, job_config=job_config)
+            job.result()
+            print(f"[SUCCESS] Uploaded {len(df_results)} rows to BigQuery.")
+        except Exception as e:
+            print(f"[ERROR] BigQuery upload failed: {e}")

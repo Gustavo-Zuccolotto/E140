@@ -1,68 +1,78 @@
 import time
 import requests
 import pandas as pd
-from src.data_loader import load_data
-from src import config
+import os
+import numpy as np
+from src.data_loader import load_data, save_predictions
 
-# Configuration
-API_URL = f"http://localhost:{os.getenv('PORT', '8000')}/v1/predict"
-POLLING_INTERVAL_SECONDS = 300  # 5 minutes
+API_URL = f"http://127.0.0.1:{os.getenv('PORT', '8000')}/predict_batch"
+BATCH_SIZE = 50 
+
+def sanitize_value(val):
+    """
+    Converts NaN/None to empty string to comply with JSON format.
+    """
+    if pd.isna(val) or val is None:
+        return ""
+    return str(val).strip()
 
 def process_batch():
-    """
-    Main execution loop:
-    1. Loads data (SQL or Mock)
-    2. Sends to API
-    3. Saves results (Mock print for now)
-    """
-    print(f"[INFO] Starting batch check at {pd.Timestamp.now()}...")
-
+    print(f"[INFO] Starting Batch Processing: {pd.Timestamp.now()}...")
     try:
-        # Step 1: Load pending data
-        # Authentication is handled inside load_data via config.py
-        df = load_data()
-
-        if df.empty:
-            print("[INFO] No pending materials found.")
+        df_input, _ = load_data()
+        if df_input.empty: 
+            print("[INFO] No data to process.")
             return
 
-        print(f"[INFO] Found {len(df)} items. Processing...")
+        print(f"[INFO] Processing {len(df_input)} items in chunks of {BATCH_SIZE}...")
+        all_results = []
 
-        # Step 2: Iterate and Classify
-        # In a real scenario, you might send bulk requests
-        results = []
-        for index, row in df.iterrows():
-            payload = {
-                "description": row.get("MATERIAL DESCRIPTION", ""),
-                "vendor": row.get("VENDOR_NAME", "")
-            }
+        for i in range(0, len(df_input), BATCH_SIZE):
+            chunk = df_input.iloc[i : i + BATCH_SIZE]
+            
+            # Prepare Payload with Sanitization (Fixes JSON 'nan' error)
+            payload = []
+            for _, row in chunk.iterrows():
+                payload.append({
+                    "site": sanitize_value(row.get("SITE_NAME")),
+                    "vendor": sanitize_value(row.get("VENDOR_NAME")),
+                    "description": sanitize_value(row.get("MATERIAL_DESCRIPTION"))
+                })
             
             try:
-                # Call the API running in the same container/network
-                response = requests.post(API_URL, json=payload, timeout=10)
+                response = requests.post(API_URL, json=payload, timeout=120)
+                
                 if response.status_code == 200:
-                    prediction = response.json()
-                    results.append({
-                        "MATERIAL": row["MATERIAL"],
-                        "PREDICTED_CATEGORY": prediction.get("category")
-                    })
-            except Exception as e:
-                print(f"[ERROR] Failed to classify item {row['MATERIAL']}: {e}")
+                    predictions = response.json()
+                    
+                    for j, pred in enumerate(predictions):
+                        original_row = chunk.iloc[j]
+                        all_results.append({
+                            "MATERIAL": original_row["MATERIAL"],
+                            "MATERIAL_DESCRIPTION": original_row["MATERIAL_DESCRIPTION"],
+                            "PRED_CATEGORY": pred.get("category"),
+                            "PRED_FAMILY": pred.get("family"),
+                            "PRED_GROUP": pred.get("group"),
+                            "PRED_PBI_KEY": pred.get("pbi_key"),
+                            "GROUP_OPTIONS": pred.get("group_options"),
+                            "SOURCE": pred.get("source")
+                        })
+                    print(f" -> Processed chunk {i} to {i+len(chunk)}")
+                else:
+                    print(f"[ERROR] API returned {response.status_code} - {response.text}")
 
-        # Step 3: Save Results (Placeholder)
-        # In production, this would be an UPDATE SQL query
-        if results:
-            print(f"[SUCCESS] Processed {len(results)} items.")
-            print(pd.DataFrame(results).head())
+            except Exception as e:
+                print(f"[ERROR] Chunk failed: {e}")
+            
+            # Rate limiting
+            time.sleep(0.1)
+
+        if all_results:
+            save_predictions(pd.DataFrame(all_results))
+            print(f"[SUCCESS] Finished. Saved {len(all_results)} items.")
 
     except Exception as e:
-        print(f"[CRITICAL] Batch process failed: {e}")
+        print(f"[CRITICAL] Batch service failed: {e}")
 
 if __name__ == "__main__":
-    print("[SYSTEM] Starting Polling Service...")
-    
-    # Infinite loop to keep the container alive and working
-    while True:
-        process_batch()
-        print(f"[SYSTEM] Sleeping for {POLLING_INTERVAL_SECONDS} seconds...")
-        time.sleep(POLLING_INTERVAL_SECONDS)
+    process_batch()

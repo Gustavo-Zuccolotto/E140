@@ -4,5 +4,9 @@ python-multipart
 pandas
 openpyxl
 pydantic
-# torch (Commented out for now to speed up build)
-# transformers (Commented out for now)
+sentence-transformers
+scikit-learn
+joblib
+numpy
+torch --extra-index-url https://download.pytorch.org/whl/cpu
+transformers 
