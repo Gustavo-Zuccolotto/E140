@@ -1,56 +1,85 @@
+import unicodedata
 import re
-import pandas as pd
-from deep_translator import GoogleTranslator
-from src import config
 
-# Global cache to optimize batch processing and reduce API calls
-translation_cache = {}
+# Optional translation support (fails gracefully)
+try:
+    from deep_translator import GoogleTranslator
+    HAS_TRANSLATOR = True
+except ImportError:
+    HAS_TRANSLATOR = False
 
-def contains_asian_chars(text):
-    """Detects Chinese/Japanese/Korean Unicode characters."""
-    return bool(re.search(r'[\u4e00-\u9fff]', text))
 
-def translate_text(text):
-    """Translates text to English if Asian characters are found."""
-    if not isinstance(text, str) or not text.strip():
-        return ""
-        
-    if text in translation_cache:
-        return translation_cache[text]
+def normalize_text(text):
+    """
+    Canonical text normalization.
+    Removes accents, enforces ASCII + UPPER.
+    """
+    if not isinstance(text, str):
+        text = str(text) if text is not None else ""
 
-    if contains_asian_chars(text):
-        try:
-            # Attempt translation to English
-            translated = GoogleTranslator(source='auto', target='en').translate(text)
-            translation_cache[text] = translated
-            return translated
-        except Exception:
-            # Fallback to original text if offline or API error
-            return text
-            
-    return text
+    text = unicodedata.normalize("NFD", text)
+    text = text.encode("ascii", "ignore").decode("utf-8")
+    return text.strip().upper()
+
 
 def clean_text(text):
+    """
+    Minimal cleaning aligned with FAISS corpus.
+    """
+    return normalize_text(text)
+
+
+def calculate_lexical_score(query_text, candidate_text):
+    """
+    Jaccard similarity over normalized tokens.
+    """
+    q_tokens = set(normalize_text(query_text).split())
+    c_tokens = set(normalize_text(candidate_text).split())
+
+    if not q_tokens:
+        return 0.0
+
+    return len(q_tokens & c_tokens) / len(q_tokens)
+
+
+def contains_chinese(text):
+    """
+    Detects CJK characters.
+    """
     if not isinstance(text, str):
-        return ""
-    
-    # 1. Auto-translate if needed (Fix for CJK inputs)
-    text = translate_text(text)
-    
-    text = text.lower()
-    
-    # Standardize engineering symbols
-    text = text.replace('φ', ' diameter ')
-    text = text.replace('ø', ' diameter ')
-    text = text.replace('±', ' plus minus ')
-    
-    # 2. Final sanitization (keep alphanumeric, dots, hyphens)
-    text = re.sub(r'[^\w\s\.\-]', ' ', text)
-    return re.sub(r'\s+', ' ', text).strip()
+        return False
+    return bool(re.search(r"[\u4e00-\u9fff]", text))
 
-def create_input_features(df):
-    def _combine(row):
-        desc = str(row.get('MATERIAL_DESCRIPTION', '')) 
-        return clean_text(desc)
 
-    return df.apply(_combine, axis=1).tolist()
+def translate_if_needed(text):
+    """
+    Translates to English only if CJK characters are detected.
+    Fails silently.
+    """
+    if not text or not isinstance(text, str):
+        return text
+
+    if not HAS_TRANSLATOR:
+        return text
+
+    if contains_chinese(text):
+        try:
+            return GoogleTranslator(source="auto", target="en").translate(text)
+        except Exception:
+            return text
+
+    return text
+
+
+def prepare_text_for_embedding(text):
+    """
+    FINAL entry point for model input.
+    Translation → normalization.
+    """
+    text = translate_if_needed(text)
+    return clean_text(text)
+
+
+
+
+

@@ -1,11 +1,13 @@
 
 data/
+resources/
 model_artifacts/
 *.xlsx
 *.csv
 *.parquet
 *.bin
 *.pt
+.json
 
 __pycache__/
 *.pyc

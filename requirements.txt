@@ -8,5 +8,10 @@ sentence-transformers
 scikit-learn
 joblib
 numpy
-torch --extra-index-url https://download.pytorch.org/whl/cpu
-transformers 
+transformers
+python-dotenv
+requests
+deep-translator
+faiss-cpu
+peft
+sentence-transformers>=3.0.0

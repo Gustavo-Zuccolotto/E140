@@ -1,238 +1,283 @@
 import os
-import sys
-import collections
-import numpy as np
+
+# Runtime safeguards
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+os.environ["OMP_NUM_THREADS"] = "1"
+
+import json
 import pandas as pd
 import faiss
+from tqdm import tqdm
 from sentence_transformers import SentenceTransformer
-from src import config
-from src.preprocessing import create_input_features
+from src import config, preprocessing
 
-# --- ENV OPTIMIZATIONS ---
-os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
 
 class NidecModelEngine:
+    """
+    Read-only inference engine with hybrid strategy
+    and deterministic review logic.
+    """
+
     def __init__(self):
-        print("[INIT] Loading AI Engine (Consensus Beam Search - Top 5 Options)...")
-        self.artifacts_path = config.ARTIFACTS_DIR if hasattr(config, 'ARTIFACTS_DIR') else os.path.join(config.BASE_DIR, "src", "model_artifacts")
-        
-        # 1. LOAD REFERENCE DATA
-        self.corpus_ids = self._build_corpus_ids_from_reference()
-        
-        # 2. LOAD MAPS
-        self.maps = self._load_maps()
+        print("[INIT] Loading Model Engine...")
 
-        # 3. LOAD MODELS
-        self.models = {}
-        self.indices = {}
-        self.layer_map = {'CATEGORY': 'cat', 'FAMILY': 'fam', 'GROUP': 'grp'}
-        
-        for layer_name in ["CATEGORY", "FAMILY", "GROUP"]:
-            short_key = self.layer_map[layer_name]
-            self.models[short_key], self.indices[short_key] = self._load_layer(layer_name)
+        self.artifacts_path = config.MODELS_DIR
+        self.resources_path = config.RESOURCES_DIR
 
-        print("[INIT] Engine Ready.")
+        # Strategy parameters
+        self.SEARCH_K = 50
+        self.LEXICAL_WEIGHT = 0.1
+        self.VENDOR_WEIGHT = 0.1
+        self.REVIEW_THRESHOLD = 0.5
 
-    def _build_corpus_ids_from_reference(self):
-        try:
-            csv_path = os.path.join(self.artifacts_path, "pbi_keys.csv")
-            if not os.path.exists(csv_path): raise FileNotFoundError("pbi_keys.csv missing")
-            
-            df = pd.read_csv(csv_path, sep=';', dtype=str)
-            df = df.fillna("").apply(lambda x: x.str.strip().str.upper())
-            df.columns = df.columns.str.strip().str.upper()
-            if 'PBI KEY' not in df.columns and 'PBI_KEY' in df.columns:
-                df.rename(columns={'PBI_KEY': 'PBI KEY'}, inplace=True)
-            
-            self.db_ref = df
-            
-            # Preserve insertion order (Critical for FAISS alignment)
-            cat_ids = list(dict.fromkeys(df['CATEGORY'].tolist()))
-            fam_ids = list(dict.fromkeys(zip(df['CATEGORY'], df['FAMILY'])))
-            grp_ids = list(dict.fromkeys(zip(df['CATEGORY'], df['FAMILY'], df['GROUP'])))
-            
-            print(f"   [INFO] Corpus: {len(cat_ids)} Cats, {len(fam_ids)} Fams, {len(grp_ids)} Grps")
-            return {'cat': cat_ids, 'fam': fam_ids, 'grp': grp_ids}
-        except Exception as e:
-            print(f"[CRITICAL] Corpus Error: {e}"); raise e
+        # Load artifacts
+        self.pbi_key_map, self.corpus_ids = self._load_artifacts_data()
+        self.maps = self._load_maps_weighted()
 
-    def _load_maps(self):
-        try:
-            path = os.path.join(self.artifacts_path, "maps.json")
-            if os.path.exists(path):
-                with open(path, 'r') as f: return __import__("json").load(f)
-        except: pass
-        return {}
+        # -------------------------------
+        # Model loading
+        # -------------------------------
+        base_path = os.path.join(self.artifacts_path, "v2_e5_base_TSDAE")
+        adapter_path = os.path.join(
+            self.artifacts_path, "v2_e5_ft_hard_mining_bs16"
+        )
 
-    def _load_layer(self, name):
-        print(f" -> Loading {name}...")
-        path = os.path.join(self.artifacts_path, f"{name}_model")
-        
-        if os.path.exists(os.path.join(path, "model.safetensors")):
-            enc = SentenceTransformer(path, device='cpu')
-        else:
-            enc = SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', device='cpu')
-            
-        idx = faiss.read_index(os.path.join(path, f"index_{name}.faiss"))
-        return enc, idx
+        self.model = SentenceTransformer(
+            base_path,
+            device="cpu",
+            tokenizer_kwargs={"clean_up_tokenization_spaces": True}
+        )
 
-    def _run_semantic_search(self, layer, query, candidates, top_k):
-        index = self.indices[layer]
-        corpus = self.corpus_ids[layer]
-        search_k = min(index.ntotal, 500)
-        
-        if len(query.shape) == 1: query = query.reshape(1, -1)
-        D, I = index.search(query, search_k)
-        
+        if os.path.exists(adapter_path):
+            self.model.load_adapter(adapter_path)
+
+        # -------------------------------
+        # FAISS
+        # -------------------------------
+        index_path = os.path.join(self.artifacts_path, "corpus_index.faiss")
+        self.group_index = faiss.read_index(index_path)
+
+        print("[INIT] Engine ready.")
+
+
+    # ======================================================
+    # Loaders
+    # ======================================================
+
+    def _load_artifacts_data(self):
+        ids_path = os.path.join(self.artifacts_path, "corpus_ids.json")
+        with open(ids_path, "r", encoding="utf-8") as f:
+            corpus_ids = json.load(f)
+
+        pbi_map = {}
+        xlsx_path = os.path.join(self.artifacts_path, "PBI_KEYS.xlsx")
+
+        if os.path.exists(xlsx_path):
+            df = pd.read_excel(xlsx_path, dtype=str)
+            df.columns = [c.strip().upper() for c in df.columns]
+
+            for _, row in df.iterrows():
+                grp = preprocessing.normalize_text(row.get("GROUP", ""))
+                key = row.get("PBI_KEY") or row.get("PBI KEY")
+                if grp:
+                    pbi_map[grp] = str(key).strip()
+
+        return pbi_map, corpus_ids
+
+
+    def _load_maps_weighted(self):
+        path = os.path.join(self.resources_path, "maps_weighted.json")
+        if not os.path.exists(path):
+            return {}
+
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+
+        maps = {}
+
+        if "vendor_map_cat" in raw:
+            maps["vendor"] = {
+                str(v).split(".")[0].strip(): {
+                    preprocessing.normalize_text(cat): float(w)
+                    for cat, w in cats.items()
+                }
+                for v, cats in raw["vendor_map_cat"].items()
+            }
+
+        if "site_map_grp" in raw:
+            maps["site"] = {
+                preprocessing.normalize_text(site): {
+                    preprocessing.normalize_text(grp)
+                    for grp in groups
+                }
+                for site, groups in raw["site_map_grp"].items()
+            }
+
+        return maps
+
+
+    # ======================================================
+    # Prediction
+    # ======================================================
+
+    def predict_batch(self, items, batch_size=100):
         results = []
-        cand_set = set(candidates)
-        
-        for i, idx in enumerate(I[0]):
-            if idx == -1 or idx >= len(corpus): continue
-            real_id = corpus[idx]
-            if real_id in cand_set:
-                results.append({'id': real_id, 'score': float(D[0][i])})
-                if len(results) >= top_k: break
+
+        print(f"[ENGINE] Predicting {len(items)} items...")
+
+        for i in range(0, len(items), batch_size):
+            chunk = items[i:i + batch_size]
+
+            # --------------------------------------------------
+            # Preprocessing + translation WITH PROGRESS
+            # --------------------------------------------------
+            queries = []
+            for x in tqdm(chunk, desc="Preprocessing / Translating"):
+                processed_desc = preprocessing.prepare_text_for_embedding(
+                    x.get("description", "")
+                )
+                queries.append(
+                    f"query: Vendor: {x.get('vendor', '')} | Desc: {processed_desc}"
+                )
+
+            embeddings = self.model.encode(
+                queries,
+                normalize_embeddings=True
+            )
+
+            distances, indices = self.group_index.search(
+                embeddings, self.SEARCH_K
+            )
+
+            for j, item in enumerate(chunk):
+                candidates = []
+
+                for k in range(self.SEARCH_K):
+                    idx = indices[j][k]
+                    path = self.corpus_ids[idx]
+                    cat, fam, grp = path.split(" > ")
+
+                    candidates.append({
+                        "cat": cat,
+                        "fam": fam,
+                        "grp": grp,
+                        "score": float(distances[j][k]),
+                        "full": path
+                    })
+
+                reranked = self._strategy_hybrid_combo(
+                    candidates,
+                    item.get("description", ""),
+                    item.get("vendor", ""),
+                    item.get("site", "")
+                )
+
+                best = reranked[0]
+                final_score = best["score"]
+
+                review_status = (
+                    "REVIEW_REQUIRED"
+                    if final_score < self.REVIEW_THRESHOLD
+                    else "AUTO_APPROVED"
+                )
+
+                # -------------------------------
+                # Base result (always present)
+                # -------------------------------
+                result = {
+                    "category": best["cat"],
+                    "family": best["fam"],
+                    "group": best["grp"],
+                    "confidence": round(final_score, 4),
+                    "pbi_key": self.pbi_key_map.get(
+                        preprocessing.normalize_text(best["grp"]), ""
+                    ),
+                    "review_status": review_status,
+                    "strategy": "Hybrid_V2",
+
+                    # Always create columns
+                    "PRED_CAT_2": "",
+                    "PRED_FAM_2": "",
+                    "PRED_GRP_2": "",
+                    "SCORE_2": "",
+                    "PRED_CAT_3": "",
+                    "PRED_FAM_3": "",
+                    "PRED_GRP_3": "",
+                    "SCORE_3": ""
+                }
+
+                # -------------------------------
+                # Only fill Top2 / Top3 if REVIEW
+                # -------------------------------
+                if review_status == "REVIEW_REQUIRED":
+                    if len(reranked) > 1:
+                        c2 = reranked[1]
+                        result.update({
+                            "PRED_CAT_2": c2["cat"],
+                            "PRED_FAM_2": c2["fam"],
+                            "PRED_GRP_2": c2["grp"],
+                            "SCORE_2": round(c2["score"], 4)
+                        })
+
+                    if len(reranked) > 2:
+                        c3 = reranked[2]
+                        result.update({
+                            "PRED_CAT_3": c3["cat"],
+                            "PRED_FAM_3": c3["fam"],
+                            "PRED_GRP_3": c3["grp"],
+                            "SCORE_3": round(c3["score"], 4)
+                        })
+
+                results.append(result)
+
         return results
 
-    def _apply_hard_filters(self, prod_input):
-        vendor = str(prod_input.get('vendor_code','') or prod_input.get('VENDOR_NAME','')).strip()
-        site = str(prod_input.get('site','') or prod_input.get('SITE_NAME','')).strip()
-        uom = str(prod_input.get('uom','') or prod_input.get('UOM','')).strip()
 
-        allowed = []
-        if vendor and 'vendor_map_cat' in self.maps and vendor in self.maps['vendor_map_cat']:
-            allowed.append(set(self.maps['vendor_map_cat'][vendor]))
-        if site and 'site_map_cat' in self.maps and site in self.maps['site_map_cat']:
-            allowed.append(set(self.maps['site_map_cat'][site]))
-        if uom and 'uom_map_cat' in self.maps and uom in self.maps['uom_map_cat']:
-            allowed.append(set(self.maps['uom_map_cat'][uom]))
+    # ======================================================
+    # Hybrid Strategy
+    # ======================================================
 
-        if not allowed: return self.corpus_ids['cat']
-        final = allowed[0]
-        for s in allowed[1:]: final = final.intersection(s)
-        return list(final) if final else self.corpus_ids['cat']
+    def _strategy_hybrid_combo(self, candidates, desc_query, vendor_code, site):
+        pool = candidates
 
-    def _predict_consensus(self, vectors, prod_input):
-        """
-        Consensus Logic:
-        1. Expand tree (Beam Search).
-        2. Vote to lock Category and Family.
-        3. Return Top 5 Groups for the winning Family.
-        """
-        BEAM_CAT = 5
-        BEAM_FAM = 5
-        BEAM_GRP = 10 
-        
-        # 1. CATEGORY EXPANSION
-        candidates_cat = self._apply_hard_filters(prod_input)
-        res_cat = self._run_semantic_search('cat', vectors['cat'].astype('float32'), candidates_cat, BEAM_CAT)
-        
-        beams = []
-        
-        # 2. FAMILY EXPANSION
-        for rc in res_cat:
-            cat_id = rc['id']
-            # Filter families for this category
-            cands_fam = [f for f in self.corpus_ids['fam'] if f[0] == cat_id]
-            if not cands_fam: continue
-            
-            res_fam = self._run_semantic_search('fam', vectors['fam'].astype('float32'), cands_fam, BEAM_FAM)
-            for rf in res_fam:
-                beams.append({
-                    'cat': cat_id,
-                    'fam_tuple': rf['id'],
-                    'cat_score': rc['score'],
-                    'fam_score': rf['score'],
-                    'partial_score': rc['score'] + rf['score']
-                })
-                
-        if not beams: return None
-        
-        # Sort by partial score to weight top paths
-        beams.sort(key=lambda x: x['partial_score'], reverse=True)
-        top_beams = beams[:10]
-        
-        # VOTE 1: Best Category
-        cat_votes = collections.Counter([b['cat'] for b in top_beams])
-        winner_cat = cat_votes.most_common(1)[0][0]
-        
-        # VOTE 2: Best Family (within winning Category)
-        fam_votes = collections.Counter([b['fam_tuple'][1] for b in top_beams if b['cat'] == winner_cat])
-        if not fam_votes:
-             winner_fam_name = top_beams[0]['fam_tuple'][1]
-        else:
-             winner_fam_name = fam_votes.most_common(1)[0][0]
-             
-        # 3. GROUP EXPANSION (Only for winning Cat/Fam)
-        cands_grp = [g for g in self.corpus_ids['grp'] if g[0] == winner_cat and g[1] == winner_fam_name]
-        
-        final_groups = []
-        if cands_grp:
-            res_grp = self._run_semantic_search('grp', vectors['grp'].astype('float32'), cands_grp, BEAM_GRP)
-            
-            for rg in res_grp:
-                final_groups.append({
-                    'group': rg['id'][2],
-                    'score': rg['score']
-                })
-        
-        if not final_groups: return None
-        
-        # Top 1 Prediction
-        best_group = final_groups[0]['group']
-        
-        # Top 5 Options
-        top_5_options = [g['group'] for g in final_groups[:5]]
-        
-        # Retrieve PBI Key
-        mask = (self.db_ref['CATEGORY'] == winner_cat) & \
-               (self.db_ref['FAMILY'] == winner_fam_name) & \
-               (self.db_ref['GROUP'] == best_group)
-        pbi_key = self.db_ref.loc[mask, 'PBI KEY'].values[0] if mask.any() else None
-        
-        return {
-            'category': winner_cat,
-            'family': winner_fam_name,
-            'group': best_group,
-            'pbi_key': pbi_key,
-            'options': top_5_options,
-            'method': 'consensus_voting'
-        }
+        norm_site = preprocessing.normalize_text(site)
+        site_map = self.maps.get("site", {})
 
-    def predict_batch(self, items):
-        df = pd.DataFrame(items)
-        df.rename(columns={'site': 'SITE_NAME', 'vendor': 'VENDOR_NAME', 'description': 'MATERIAL_DESCRIPTION'}, inplace=True)
-        texts = create_input_features(df)
-        
-        print(f" -> Processing {len(items)} items...")
-        vc = self.models['cat'].encode(texts)
-        vf = self.models['fam'].encode(texts)
-        vg = self.models['grp'].encode(texts)
-        
-        resp = []
-        for i, txt in enumerate(texts):
-            vecs = {'cat': np.array([vc[i]]), 'fam': np.array([vf[i]]), 'grp': np.array([vg[i]])}
-            inp = items[i] if isinstance(items, list) else items.iloc[i].to_dict()
-            
-            try:
-                res = self._predict_consensus(vecs, inp)
-                
-                if res:
-                    resp.append({
-                        "source": "ai_consensus",
-                        "category": res['category'],
-                        "family": res['family'],
-                        "group": res['group'],
-                        "pbi_key": res['pbi_key'],
-                        "group_options": str(res['options']),
-                        "input_used": txt
-                    })
-                else:
-                    resp.append({"category": None, "source": "failed"})
-            except Exception as e:
-                print(f"Err {i}: {e}")
-                resp.append({"category": None, "source": "error"})
-        return resp
+        if norm_site in site_map:
+            filtered = [
+                c for c in candidates
+                if preprocessing.normalize_text(c["grp"]) in site_map[norm_site]
+            ]
+            if filtered:
+                pool = filtered
+
+        vendor_map = self.maps.get("vendor", {})
+        v_code = str(vendor_code).split(".")[0].strip()
+        cat_weights = vendor_map.get(v_code, {})
+
+        final = []
+        for c in pool:
+            new_c = c.copy()
+
+            lex = preprocessing.calculate_lexical_score(
+                desc_query,
+                f"{c['cat']} {c['fam']} {c['grp']}"
+            )
+
+            vendor_boost = cat_weights.get(
+                preprocessing.normalize_text(c["cat"]), 0.0
+            )
+
+            new_c["score"] += (
+                lex * self.LEXICAL_WEIGHT +
+                vendor_boost * self.VENDOR_WEIGHT
+            )
+
+            final.append(new_c)
+
+        final.sort(key=lambda x: x["score"], reverse=True)
+        return final
+
+
+
