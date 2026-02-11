@@ -130,17 +130,27 @@ class NidecModelEngine:
             chunk = items[i:i + batch_size]
 
             # --------------------------------------------------
-            # Preprocessing + translation WITH PROGRESS
+            # 1. Preprocessing + Translation
             # --------------------------------------------------
             queries = []
-            for x in tqdm(chunk, desc="Preprocessing / Translating"):
+            
+            for x in tqdm(chunk, desc="Translating/Preprocessing"):
+                # A. Run translation (and norm)
                 processed_desc = preprocessing.prepare_text_for_embedding(
                     x.get("description", "")
                 )
+                
+                # B. Save back to item for internal logic
+                x["_processed_desc"] = processed_desc
+                
+                # C. Build Query
                 queries.append(
                     f"query: Vendor: {x.get('vendor', '')} | Desc: {processed_desc}"
                 )
 
+            # --------------------------------------------------
+            # 2. Embedding & Search
+            # --------------------------------------------------
             embeddings = self.model.encode(
                 queries,
                 normalize_embeddings=True
@@ -150,6 +160,9 @@ class NidecModelEngine:
                 embeddings, self.SEARCH_K
             )
 
+            # --------------------------------------------------
+            # 3. Hybrid Reranking & Result Construction
+            # --------------------------------------------------
             for j, item in enumerate(chunk):
                 candidates = []
 
@@ -166,9 +179,10 @@ class NidecModelEngine:
                         "full": path
                     })
 
+                # Pass TRANSLATED text to strategy
                 reranked = self._strategy_hybrid_combo(
                     candidates,
-                    item.get("description", ""),
+                    item.get("_processed_desc", ""), 
                     item.get("vendor", ""),
                     item.get("site", "")
                 )
@@ -183,9 +197,13 @@ class NidecModelEngine:
                 )
 
                 # -------------------------------
-                # Base result (always present)
+                # Construct Result (AGORA COM TRADUÇÃO)
                 # -------------------------------
                 result = {
+                    # --- NOVO CAMPO ---
+                    # Retorna a descrição traduzida/limpa que foi usada pela IA
+                    "material_description": item.get("_processed_desc", ""),
+                    
                     "category": best["cat"],
                     "family": best["fam"],
                     "group": best["grp"],
@@ -194,22 +212,12 @@ class NidecModelEngine:
                         preprocessing.normalize_text(best["grp"]), ""
                     ),
                     "review_status": review_status,
-                    "strategy": "Hybrid_V2",
+                    "strategy": "Hybrid_V3_Translated",
 
-                    # Always create columns
-                    "PRED_CAT_2": "",
-                    "PRED_FAM_2": "",
-                    "PRED_GRP_2": "",
-                    "SCORE_2": "",
-                    "PRED_CAT_3": "",
-                    "PRED_FAM_3": "",
-                    "PRED_GRP_3": "",
-                    "SCORE_3": ""
+                    "PRED_CAT_2": "", "PRED_FAM_2": "", "PRED_GRP_2": "", "SCORE_2": "",
+                    "PRED_CAT_3": "", "PRED_FAM_3": "", "PRED_GRP_3": "", "SCORE_3": ""
                 }
 
-                # -------------------------------
-                # Only fill Top2 / Top3 if REVIEW
-                # -------------------------------
                 if review_status == "REVIEW_REQUIRED":
                     if len(reranked) > 1:
                         c2 = reranked[1]
@@ -260,6 +268,7 @@ class NidecModelEngine:
         for c in pool:
             new_c = c.copy()
 
+            # Uses English description for lexical matching
             lex = preprocessing.calculate_lexical_score(
                 desc_query,
                 f"{c['cat']} {c['fam']} {c['grp']}"
@@ -278,6 +287,4 @@ class NidecModelEngine:
 
         final.sort(key=lambda x: x["score"], reverse=True)
         return final
-
-
-
+    

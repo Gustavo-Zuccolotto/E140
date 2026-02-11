@@ -8,9 +8,26 @@ try:
 except ImportError:
     bigquery = None
 
-FINAL_COLUMNS = [
+# ==========================================
+# 1. Column Definitions
+# ==========================================
+
+# Columns required for internal processing (AI Logic needs VENDOR, SITE, etc.)
+PROCESSING_COLUMNS = [
     "ERP", "MATERIAL", "MATERIAL_DESCRIPTION", 
-    "UOM", "CATEGORY_LOCAL", "FAMILY_LOCAL", "VENDOR_NAME","DRI_CODE", "VENDOR", "VENDOR_LOCAL_NAME", "SITE_NAME", 
+    "UOM", "CATEGORY_LOCAL", "FAMILY_LOCAL", 
+    "VENDOR_NAME", "DRI_CODE", "VENDOR", "VENDOR_LOCAL_NAME", "SITE_NAME", 
+    # AI Outputs
+    "CATEGORY", "FAMILY", "GROUP", "PBI_KEY", 
+    "CONFIDENCE", "REVIEW_STATUS", "STRATEGY",
+    "PRED_CAT_2", "PRED_FAM_2", "PRED_GRP_2", "SCORE_2",
+    "PRED_CAT_3", "PRED_FAM_3", "PRED_GRP_3", "SCORE_3"
+]
+
+# Columns to be saved in the final output (Clean Report)
+OUTPUT_COLUMNS = [
+    "ERP", "MATERIAL", "MATERIAL_DESCRIPTION", 
+    "UOM", "CATEGORY_LOCAL", "FAMILY_LOCAL", "DRI_CODE", 
     # AI Main Outputs
     "CATEGORY", "FAMILY", "GROUP", "PBI_KEY", 
     "CONFIDENCE", "REVIEW_STATUS", "STRATEGY",
@@ -62,7 +79,7 @@ def load_data():
     df_merged = pd.DataFrame()
 
     # ==========================================
-    # 1. Data Loading (Mock or BigQuery)
+    # 2. Data Loading (Mock or BigQuery)
     # ==========================================
     if config.USE_MOCK_DATA:
         print("[INFO] Loading Mock Data...")
@@ -145,7 +162,9 @@ def load_data():
             COALESCE(STRICT.VENDOR_NAME, MD.VENDOR_NAME) AS VENDOR_NAME,
             STRICT.`VENDOR`,
             STRICT.SITE_NAME,
-            STRICT.SPEND_PO_TC, STRICT.DRI_CODE, 
+            STRICT.CATEGORY_LOCAL,
+            STRICT.FAMILY_LOCAL,
+            STRICT.DRI_CODE, 
             COALESCE(STRICT.`PBI KEY`, MD.`PBI KEY`) AS PBI_KEY
 
         FROM `nidec-ga.bq_staging.PBI_PFX_MATERIAL_MD` AS MD
@@ -162,7 +181,7 @@ def load_data():
             print(f"[ERROR] BigQuery failed: {e}"); sys.exit(1)
 
     # ==========================================
-    # 2. SEGREGATION LOGIC (History vs AI)
+    # 3. SEGREGATION LOGIC (History vs AI)
     # ==========================================
     
     print("[INFO] Segregating Data (Solved vs. Model Input)...")
@@ -196,9 +215,10 @@ def load_data():
     cols_to_drop = [c for c in df_history.columns if "_HISTORY" in c]
     df_history = df_history.drop(columns=cols_to_drop, errors='ignore')
     
-    for col in FINAL_COLUMNS:
+    # Ensure history DF has all columns needed for saving (Output Columns)
+    for col in PROCESSING_COLUMNS:
         if col not in df_history.columns: df_history[col] = None
-    df_history = df_history[FINAL_COLUMNS]
+    df_history = df_history[PROCESSING_COLUMNS]
 
     # --- DF 2: MODEL INPUT (Send to AI) ---
     df_model = df_merged[~is_solved].copy()
@@ -215,13 +235,16 @@ def load_data():
 
     df_model = df_model.drop(columns=cols_to_drop, errors='ignore')
     
-    for col in FINAL_COLUMNS:
+    # Ensure model input has all columns needed for processing
+    for col in PROCESSING_COLUMNS:
         if col not in df_model.columns: df_model[col] = None
-    df_model = df_model[FINAL_COLUMNS]
+    df_model = df_model[PROCESSING_COLUMNS]
     
-    # Debug files
+    # Debug files (Saving matched history for review)
     os.makedirs(config.DATA_PROCESSED, exist_ok=True)
-    df_history.to_excel(os.path.join(config.DATA_PROCESSED, "history_matched.xlsx"), index=False)
+    
+    # Save history using the clean output format
+    save_predictions_to_excel(df_history, "history_matched.xlsx")
     df_model.to_excel(os.path.join(config.DATA_PROCESSED, "model_input.xlsx"), index=False)
     
     print(f"\n[LOAD REPORT]")
@@ -231,15 +254,26 @@ def load_data():
     
     return df_model, df_history
 
+def save_predictions_to_excel(df, filename):
+    """Helper to save Excel locally with output filter."""
+    if df.empty: return
+    cols = [c for c in OUTPUT_COLUMNS if c in df.columns]
+    path = os.path.join(config.DATA_PROCESSED, filename)
+    df[cols].to_excel(path, index=False)
+
 def save_predictions(df_results):
     """
-    Saves final results (Mock or BigQuery).
+    Saves final results (Mock or BigQuery) applying the OUTPUT filter.
     """
     if df_results.empty: return
 
+    # Filter columns for final report
+    cols_to_save = [c for c in OUTPUT_COLUMNS if c in df_results.columns]
+    df_clean = df_results[cols_to_save].copy()
+
     if config.USE_MOCK_DATA:
         output_path = os.path.join(config.DATA_PROCESSED, "ai_output_predictions.xlsx")
-        df_results.to_excel(output_path, index=False)
+        df_clean.to_excel(output_path, index=False)
         print(f"[MOCK] Results saved to: {output_path}")
     else:
         if not bigquery: return
@@ -251,8 +285,8 @@ def save_predictions(df_results):
             schema_update_options=["ALLOW_FIELD_ADDITION"]
         )
         try:
-            job = client.load_table_from_dataframe(df_results, bq_table, job_config=job_config)
+            job = client.load_table_from_dataframe(df_clean, bq_table, job_config=job_config)
             job.result()
-            print(f"[SUCCESS] Uploaded {len(df_results)} rows to BigQuery.")
+            print(f"[SUCCESS] Uploaded {len(df_clean)} rows to BigQuery.")
         except Exception as e:
             print(f"[ERROR] BigQuery upload failed: {e}")

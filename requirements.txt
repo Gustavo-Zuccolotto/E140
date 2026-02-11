@@ -15,3 +15,8 @@ deep-translator
 faiss-cpu
 peft
 sentence-transformers>=3.0.0
+python-dotenv
+google-cloud-bigquery
+deep-translator
+tqdm
+xlsxwriter

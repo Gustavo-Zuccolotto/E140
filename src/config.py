@@ -31,13 +31,8 @@ RESOURCES_DIR = os.path.join(BASE_DIR, "src", "resources")
 USE_MOCK_DATA = True 
 
 # --- BigQuery Configuration ---
-GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "nidec-ga")
+GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "nidec-ga") 
 
-# --- Debug Log ---
-print(f"--- CONFIG ---")
-print(f" -> MODELS_DIR (Heavy): {MODELS_DIR}")
-print(f" -> RESOURCES_DIR (Logic): {RESOURCES_DIR}")
-print(f"----------------")
 
 
 
