@@ -8,7 +8,6 @@ os.environ["OMP_NUM_THREADS"] = "1"
 import json
 import pandas as pd
 import faiss
-from tqdm import tqdm
 from sentence_transformers import SentenceTransformer
 from src import config, preprocessing
 
@@ -134,7 +133,7 @@ class NidecModelEngine:
             # --------------------------------------------------
             queries = []
             
-            for x in tqdm(chunk, desc="Translating/Preprocessing"):
+            for x in chunk:
                 # A. Run translation (and norm)
                 processed_desc = preprocessing.prepare_text_for_embedding(
                     x.get("description", "")
@@ -153,7 +152,8 @@ class NidecModelEngine:
             # --------------------------------------------------
             embeddings = self.model.encode(
                 queries,
-                normalize_embeddings=True
+                normalize_embeddings=True,
+                show_progress_bar=False
             )
 
             distances, indices = self.group_index.search(
@@ -197,13 +197,10 @@ class NidecModelEngine:
                 )
 
                 # -------------------------------
-                # Construct Result (AGORA COM TRADUÇÃO)
+                # Construct Result
                 # -------------------------------
                 result = {
-                    # --- NOVO CAMPO ---
-                    # Retorna a descrição traduzida/limpa que foi usada pela IA
                     "material_description": item.get("_processed_desc", ""),
-                    
                     "category": best["cat"],
                     "family": best["fam"],
                     "group": best["grp"],
@@ -268,7 +265,6 @@ class NidecModelEngine:
         for c in pool:
             new_c = c.copy()
 
-            # Uses English description for lexical matching
             lex = preprocessing.calculate_lexical_score(
                 desc_query,
                 f"{c['cat']} {c['fam']} {c['grp']}"
