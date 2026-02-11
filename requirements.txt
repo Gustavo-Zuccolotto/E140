@@ -1,22 +1,19 @@
 fastapi
 uvicorn
 python-multipart
-pandas
-openpyxl
 pydantic
-sentence-transformers
-scikit-learn
-joblib
-numpy
-transformers
-python-dotenv
 requests
-deep-translator
-faiss-cpu
-peft
-sentence-transformers>=3.0.0
 python-dotenv
 google-cloud-bigquery
+db-dtypes          # REQUIRED: Enables proper BigQuery → Pandas dtype handling
+pandas
+numpy
+openpyxl           # Required if reading Excel files (e.g. PBI_KEYS.xlsx)
+sentence-transformers>=3.0.0
+transformers
+peft               # Required to load LoRA adapters
+faiss-cpu          # Lightweight FAISS version (CPU-only, Cloud Run compatible)
+scikit-learn
+joblib
 deep-translator
 tqdm
-xlsxwriter
