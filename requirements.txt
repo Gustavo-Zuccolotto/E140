@@ -3,7 +3,20 @@ uvicorn
 python-multipart
 pandas
 openpyxl
-torch --index-url https://download.pytorch.org/whl/cpu
-transformers
+pydantic
+sentence-transformers
 scikit-learn
+joblib
+numpy
+transformers
+python-dotenv
+requests
+deep-translator
+faiss-cpu
+peft
+sentence-transformers>=3.0.0
+python-dotenv
+google-cloud-bigquery
+deep-translator
 tqdm
+xlsxwriter

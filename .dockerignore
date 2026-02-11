@@ -1,0 +1,7 @@
+src/model_artifacts/multilingual-e5_base
+src/model_artifacts/multilingual-e5_descgroup_desc_vendor
+src/model_artifacts/*.faiss
+src/model_artifacts/*.bin
+__pycache__
+*.pyc
+.env
